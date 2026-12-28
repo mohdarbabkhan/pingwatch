@@ -1,0 +1,9 @@
+CREATE TABLE monitors (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  check_interval_seconds INTEGER NOT NULL DEFAULT 60
+    CHECK (check_interval_seconds > 0),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
