@@ -8,7 +8,8 @@
     "start": "node --env-file=.env src/index.js",
     "worker": "node --env-file=.env src/worker.js",
     "migrate": "node --env-file=.env src/migrate.js",
-    "create-admin": "node --env-file=.env src/create-admin.js"
+    "create-admin": "node --env-file=.env src/create-admin.js",
+    "test": "node --test --test-concurrency=1 test/health.test.js test/auth.test.js test/monitors.test.js test/ssrf.test.js test/rate-limit.test.js"
   },
   "dependencies": {
     "argon2": "^0.45.3",

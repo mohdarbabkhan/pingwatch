@@ -1,15 +1,17 @@
 # PingWatch
 
+[![CI](https://github.com/mohdarbabkhan/pingwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/mohdarbabkhan/pingwatch/actions/workflows/ci.yml)
+
 PingWatch is an uptime-monitoring app. Users add URLs to monitor, a background
 worker checks them on schedule, results are stored in PostgreSQL, and a React
 dashboard shows current status and recent history.
 
 **Current status: authenticated, rate-limited local end-to-end loop with SSRF
-protection.** A single admin signs in to reach the dashboard. Adding a monitor
-saves it to PostgreSQL, the worker validates and checks it using SSRF-safe
-networking, and the dashboard updates without a page reload. Monitors can be
-paused, resumed, edited, and deleted. API, failed-login, and monitor-creation
-rate limits protect the backend.
+protection, automated tests, and GitHub Actions CI.** A single admin signs in
+to reach the dashboard. Adding a monitor saves it to PostgreSQL, the worker
+validates and checks it using SSRF-safe networking, and the dashboard updates
+without a page reload. Monitors can be paused, resumed, edited, and deleted.
+API, failed-login, and monitor-creation rate limits protect the backend.
 
 ## What works today
 
@@ -94,6 +96,9 @@ Terraform, or deployment.
 
 ```text
 PingWatch/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                      # GitHub Actions: server tests + client build
 ├── .gitignore                          # Files Git should not track
 ├── README.md                           # This guide
 ├── client/                             # React + Vite frontend
@@ -116,18 +121,25 @@ PingWatch/
     │   └── 003_create_admin_auth.sql   # Creates admin_users + admin_sessions
     ├── scripts/
     │   └── bootstrap.sql               # One-time local role/database setup
-    └── src/
-        ├── auth.js                     # Sessions, cookies, auth/CSRF middleware
-        ├── create-admin.js             # Creates/resets the single admin login
-        ├── db.js                       # PostgreSQL connection pool
-        ├── index.js                    # Express app, trust proxy, rate limiter mount
-        ├── migrate.js                  # Applies unapplied SQL migrations
-        ├── rate-limit.js               # API, login, and create-monitor limiters
-        ├── url-safety.js               # SSRF checks + pinned HTTP(S) requests
-        ├── worker.js                   # Background URL checker process
-        └── routes/
-            ├── auth.js                 # login, me, logout endpoints
-            └── monitors.js             # Authenticated monitor CRUD + history
+    ├── src/
+    │   ├── auth.js                     # Sessions, cookies, auth/CSRF middleware
+    │   ├── create-admin.js             # Creates/resets the single admin login
+    │   ├── db.js                       # PostgreSQL connection pool
+    │   ├── index.js                    # Express app, trust proxy, rate limiter mount
+    │   ├── migrate.js                  # Applies unapplied SQL migrations
+    │   ├── rate-limit.js               # API, login, and create-monitor limiters
+    │   ├── url-safety.js               # SSRF checks + pinned HTTP(S) requests
+    │   ├── worker.js                   # Background URL checker process
+    │   └── routes/
+    │       ├── auth.js                 # login, me, logout endpoints
+    │       └── monitors.js             # Authenticated monitor CRUD + history
+    └── test/
+        ├── helpers.js                  # Test DB guard, API spawner, HTTP helpers
+        ├── health.test.js              # /api/healthz and /api/readyz
+        ├── auth.test.js                # Login, sessions, CSRF, logout
+        ├── monitors.test.js            # CRUD, validation, stats, history, cascade
+        ├── ssrf.test.js                # IP rules and safe/blocked redirects
+        └── rate-limit.test.js          # API, login, and creation limits
 ```
 
 Local secrets are ignored by Git:
@@ -866,6 +878,79 @@ frontend.
 - **A URL check times out:** increase `WORKER_REQUEST_TIMEOUT_MS` in
   `server/.env` if the site is legitimately slow, then restart the worker.
 
+## Automated tests and CI
+
+Backend tests live in `server/test/` and use Node's built-in `node:test`
+runner. No extra test framework is required. `npm test` runs 22 tests across
+five files:
+
+- `health.test.js` — public health and database readiness.
+- `auth.test.js` — protected routes, login validation, cookie flags, CSRF,
+  session logout, and malformed JSON.
+- `monitors.test.js` — create/list defaults, SSRF input rejection, latest-check
+  stats, paginated history, edit/pause/resume, and delete cascade.
+- `ssrf.test.js` — IPv4/IPv6 private ranges, unsafe URL syntax, real local HTTP
+  requests, safe redirects, blocked private redirects, redirect loops, and
+  timeouts.
+- `rate-limit.test.js` — general API `429`, login failures, successful-login
+  skip behavior, monitor-creation limit, and exempt health endpoints.
+
+How the test harness stays safe:
+
+- It requires `TEST_DATABASE_URL` and **refuses any database whose name does
+  not contain `test`**. It can never reset the real `pingwatch` database.
+- Each test file runs migrations, truncates only the test database tables,
+  creates a test-only admin, and spawns the API on a random free port.
+- Worker behavior is tested directly through `url-safety.js` with a temporary
+  local HTTP target site; the API tests seed `check_results` directly when
+  testing stats and history.
+- Rate-limit tests use `X-Forwarded-For` and lower test-only limits so they can
+  verify `429` responses quickly.
+
+To run the tests locally, create a dedicated test database once. Enter your
+PostgreSQL admin password when prompted:
+
+```powershell
+& 'C:\Program Files\PostgreSQL\18\bin\psql.exe' -U postgres -h localhost -d postgres -c "CREATE DATABASE pingwatch_test OWNER pingwatch_app;"
+```
+
+Then set `TEST_DATABASE_URL` to the `pingwatch_app` connection for that test
+database and run `npm test`:
+
+```powershell
+cd D:\PingWatch\server
+$env:TEST_DATABASE_URL = 'postgresql://pingwatch_app:your-password@localhost:5432/pingwatch_test'
+npm test
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+The test database can be dropped afterward with:
+
+```powershell
+& 'C:\Program Files\PostgreSQL\18\bin\psql.exe' -U postgres -h localhost -d postgres -c "DROP DATABASE pingwatch_test WITH (FORCE);"
+```
+
+## GitHub Actions CI
+
+`.github/workflows/ci.yml` runs on every push and pull request to `main`:
+
+1. **Server tests job**
+   - Starts a temporary `postgres:18` service container with database
+     `pingwatch_test`.
+   - Uses Node.js 24 and caches npm downloads.
+   - Runs `npm ci` in `server/` for an exact lockfile install.
+   - Runs `npm test` with `TEST_DATABASE_URL` pointing at the temporary
+     database.
+2. **Client build job**
+   - Uses Node.js 24.
+   - Runs `npm ci` in `client/`.
+   - Runs `npm run build` to prove the React app compiles for production.
+
+The jobs run on GitHub-hosted runners, need no repository secrets, and use a
+fresh PostgreSQL container on every run. Once CI is green, enable branch
+protection for `main` and require the `Server tests` and `Client build` checks
+before merging pull requests.
+
 ## Useful frontend check
 
 To verify that the frontend compiles for production:
@@ -879,12 +964,13 @@ This writes the compiled files to `client/dist/`, which is ignored by Git.
 
 ## Next DevOps steps
 
-The local authenticated, rate-limited application loop is complete. Natural
-next steps are:
+The local authenticated, rate-limited, tested, CI-backed application loop is
+complete. Natural next steps are:
 
-1. Package PostgreSQL, the API, the worker, and the frontend with Docker
+1. Enable branch protection for `main` and require the CI checks on pull
+   requests.
+2. Package PostgreSQL, the API, the worker, and the frontend with Docker
    Compose.
-2. Add a committed automated test suite and a CI workflow.
 3. Deploy to AWS EC2 with Nginx, HTTPS, `COOKIE_SECURE=true`,
    `TRUST_PROXY_HOPS=1`, RDS backups, IMDSv2, least-privilege IAM, and
    CloudWatch monitoring.
